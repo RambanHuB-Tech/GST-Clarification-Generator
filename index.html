@@ -19,7 +19,7 @@ h2{font-size:17px;margin:19px 0 9px}label{display:block;font-weight:600}input,se
 .report tfoot td{font-weight:bold;border-top:1.5pt solid #354149;background:#f3f5f6}
 .report .empty{text-align:center;color:#536069}
 .report tr{break-inside:avoid}.report tfoot{display:table-row-group}
-.report.itc-summary{margin-top:14pt;break-inside:avoid}.itc-summary th:first-child,.itc-summary td:first-child{width:65%}
+.report.summary-table{margin-top:14pt;break-inside:avoid}.summary-table th:first-child,.summary-table td:first-child{width:65%}
 #print-area{display:none}
 @media(max-width:930px){main{grid-template-columns:1fr}.preview .document{zoom:.66}}
 @media(max-width:580px){main{padding:12px}.panel:not(.preview){padding:12px}.preview .document{zoom:.5}}
@@ -42,7 +42,7 @@ h2{font-size:17px;margin:19px 0 9px}label{display:block;font-weight:600}input,se
 <label>Payment source<input id="source" maxlength="120" placeholder="Govt. dept."></label>
 </div>
 <h2>Reconciliation entries</h2>
-<table class="entry"><thead><tr><th>Month</th><th>GSTR-7 payment (₹)</th><th>Taxable (₹)</th><th></th></tr></thead><tbody id="rows"></tbody><tfoot><tr><th>Total</th><td id="gross">0</td><td id="taxable">0</td><td></td></tr></tfoot></table>
+<table class="entry"><thead><tr><th>Month</th><th>GSTR-7 payment (₹)</th><th>Cleared (₹)</th><th>Pending (₹)</th><th></th></tr></thead><tbody id="rows"></tbody><tfoot><tr><th>Total</th><td id="gross">0</td><td id="cleared-total"></td><td id="pending-total"></td><td></td></tr></tfoot></table>
 <button id="add-row">Add payment row</button>
 <div class="switches">
 <label><input id="discharged" type="checkbox"> Confirm tax liabilities discharged through GSTR-3B</label>
@@ -122,6 +122,13 @@ try {
           if (!client.rows.some(row => row[2] === month)) client.rows.push(['', '', month]);
         }
       }
+      for (const row of client.rows) {
+        if (row[3] === 'Cleared' || row[3] === 'Pending') {
+          const cleared = row[3] === 'Cleared';
+          row[3] = cleared ? row[0] : '';
+          row[4] = cleared ? '' : row[0];
+        }
+      }
       delete client.month;
     }
     index = Math.min(saved.index || 0, clients.length - 1);
@@ -179,6 +186,13 @@ function totals(client) {
   return client.rows.reduce(([gross, taxable], [payment, tax]) =>
     [gross + (amount(payment) ?? 0n), taxable + (amount(tax) ?? 0n)], [0n, 0n]);
 }
+function paymentTotals(client) {
+  return [3, 4].map(index => client.rows.reduce((sum, row) => sum + (amount(row[index] ?? '') ?? 0n), 0n));
+}
+function displayAmount(raw) {
+  const value = amount(raw ?? '');
+  return value === null ? '—' : money(value, true);
+}
 function tableLine(table, values, tag = 'td') {
   const row = table.insertRow();
   for (const value of values) row.append(element(tag, value));
@@ -191,9 +205,11 @@ function documentFor(client) {
   article.append(element('h2', client.name.trim() || 'Firm name'));
   article.append(element('p', 'GSTNO.' + (client.gst.trim().toUpperCase() || 'GSTIN'), 'gst'));
   article.append(element('h3', 'CLARIFICATION REGARDING THE VARIATION BETWEEN GSTR-3B AND GSTR-7 FOR FY ' + year));
+  const paymentRows = client.rows.filter(row => row[0]?.trim());
+  const historicalTurnover = paymentRows.length && paymentRows.every(row => amount(row[1] ?? '') !== null)
+    ? ' The corresponding taxable turnover amounted to Rs. ' + money(taxable, true) + '.' : '';
   article.append(element('p', 'It is respectfully submitted that during the financial year ' + year +
-    ', we received gross payments of Rs. ' + money(gross, true) + '. The corresponding taxable turnover amounted to Rs. ' +
-    money(taxable, true) + '.'));
+    ', we received gross payments of Rs. ' + money(gross, true) + '.' + historicalTurnover));
   const statements = [];
   if (client.discharged) {
     const period = /^\d{4}-\d{2}$/.test(year)
@@ -208,25 +224,25 @@ function documentFor(client) {
   const payer = !source || source === 'Govt. dept.' ? 'the government department' : source;
   article.append(element('p', 'The reconciliation of payments received from ' + payer + ' is set out below.', 'intro'));
   const table = element('table', undefined, 'report');
-  tableLine(table.createTHead(), ['Month', 'Payment as per GSTR-7 (₹)', 'Taxable (₹)'], 'th');
+  tableLine(table.createTHead(), ['Month', 'Payment as per GSTR-7 (₹)', 'Cleared (₹)', 'Pending (₹)'], 'th');
   const body = table.createTBody();
-  client.rows.forEach(([payment, tax, month]) => {
-    if (payment.trim() || tax.trim()) {
-      const values = [payment, tax].map(value => amount(value) === null ? '—' : money(amount(value), true));
-      tableLine(body, [monthLabel(month, year), ...values]);
+  client.rows.forEach(([payment, , month, cleared, pending]) => {
+    if ([payment, cleared, pending].some(value => value?.trim())) {
+      const value = amount(payment);
+      tableLine(body, [monthLabel(month, year), value === null ? '—' : money(value, true), displayAmount(cleared), displayAmount(pending)]);
     }
   });
   if (!body.rows.length) {
     const cell = body.insertRow().insertCell();
-    cell.colSpan = 3;
+    cell.colSpan = 4;
     cell.className = 'empty';
     cell.textContent = 'No payment entries yet.';
   }
-  tableLine(table.createTFoot(), ['Total', money(gross, true), money(taxable, true)]);
+  tableLine(table.createTFoot(), ['Total', money(gross, true), ...paymentTotals(client).map(value => money(value, true))]);
   article.append(table);
   const mismatch = amount(client.itcMismatch ?? '');
   if (mismatch !== null) {
-    const summary = element('table', undefined, 'report itc-summary');
+    const summary = element('table', undefined, 'report summary-table');
     tableLine(summary.createTHead(), ['Input tax credit (ITC)', 'Amount (₹)'], 'th');
     tableLine(summary.createTBody(), ['ITC mismatch', money(mismatch, true)]);
     article.append(summary);
@@ -234,9 +250,11 @@ function documentFor(client) {
   return article;
 }
 function refreshPreview() {
-  const [gross, taxable] = totals(active());
+  const [gross] = totals(active());
+  const [cleared, pending] = paymentTotals(active());
+  byId('cleared-total').textContent = money(cleared, true);
+  byId('pending-total').textContent = money(pending, true);
   byId('gross').textContent = money(gross, true);
-  byId('taxable').textContent = money(taxable, true);
   byId('preview').replaceChildren(documentFor(active()));
 }
 function refreshClients() {
@@ -251,7 +269,7 @@ function render() {
   const rows = byId('rows');
   rows.replaceChildren();
   active().rows.forEach((values, i) => {
-    const row = tableLine(rows, ['', '', '', '']);
+    const row = tableLine(rows, ['', '', '', '', '']);
     const select = element('select');
     select.setAttribute('aria-label', 'Month for row ' + (i + 1));
     select.append(new Option('Select month', ''));
@@ -259,20 +277,21 @@ function render() {
     select.value = values[2];
     select.onchange = () => { values[2] = select.value; save(); refreshPreview(); };
     row.cells[0].append(select);
-    values.slice(0, 2).forEach((value, column) => {
+    const columns = [[0, 'GSTR-7 payment'], [3, 'Cleared amount'], [4, 'Pending amount']];
+    columns.forEach(([key, label], column) => {
       const input = element('input');
       input.inputMode = 'decimal';
       input.maxLength = 22;
-      input.value = value;
-      input.setAttribute('aria-label', (column ? 'Taxable amount' : 'GSTR-7 payment') + ' for row ' + (i + 1));
-      input.oninput = () => { values[column] = input.value; save(); refreshPreview(); };
+      input.value = values[key] ?? '';
+      input.setAttribute('aria-label', label + ' for row ' + (i + 1));
+      input.oninput = () => { values[key] = input.value; save(); refreshPreview(); };
       row.cells[column + 1].append(input);
     });
     const remove = element('button', '×', 'remove');
     remove.setAttribute('aria-label', 'Remove payment row ' + (i + 1));
     remove.disabled = active().rows.length === 1;
     remove.onclick = () => { active().rows.splice(i, 1); render(); save(); };
-    row.cells[3].append(remove);
+    row.cells[4].append(remove);
   });
   refreshPreview();
 }
@@ -317,11 +336,12 @@ function validation(client) {
   const year = /^(\d{4})-(\d{2})$/.exec(client.year.trim());
   if (!year || String(Number(year[1]) + 1).slice(-2) !== year[2]) return 'Enter a consecutive financial year such as 2022-23.';
   for (const [i, row] of client.rows.entries()) {
-    if (row.slice(0, 2).every(value => !value.trim())) continue;
+    if ([0, 3, 4].every(key => !row[key]?.trim())) continue;
+    if ([3, 4].some(key => row[key]?.trim() && amount(row[key]) === null)) return 'Enter valid cleared and pending amounts in row ' + (i + 1) + '.';
     if (!months.includes(row[2])) return 'Select a month for row ' + (i + 1) + '.';
-    if (row.slice(0, 2).some(value => amount(value) === null)) return 'Enter both amounts in row ' + (i + 1) + ' using up to two decimal places.';
+    if (amount(row[0]) === null) return 'Enter the GSTR-7 payment in row ' + (i + 1) + ' using up to two decimal places.';
   }
-  if (!client.rows.some(row => row.slice(0, 2).some(value => value.trim()))) return 'Enter at least one payment row.';
+  if (!client.rows.some(row => row[0]?.trim())) return 'Enter at least one payment row.';
   return '';
 }
 async function buildPdf(letters) {
@@ -388,7 +408,7 @@ async function buildPdf(letters) {
     y -= node.tagName === 'H3' ? 16 : 7;
   }
   async function tableRow(row, emphasized) {
-    const widths = row.cells.length === 2 ? [306, 165] : [120, 190, 161];
+    const widths = row.cells.length === 2 ? [306, 165] : [109, 154, 104, 104];
     const font = emphasized ? bold : regular;
     let x = margin;
     for (const [i, cell] of Array.from(row.cells).entries()) {
@@ -408,7 +428,10 @@ async function buildPdf(letters) {
         await paragraph(node);
         continue;
       }
-      if (node.classList.contains('itc-summary')) y -= 14;
+      if (node.classList.contains('summary-table')) {
+        y -= 14;
+        if (y < 54 + 22 * node.rows.length) nextPage();
+      }
       if (y < 100) nextPage();
       const header = node.tHead.rows[0];
       await tableRow(header, true);
