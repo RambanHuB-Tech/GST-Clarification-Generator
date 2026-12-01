@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GST Clarification Generator</title>
+<style>
+:root{font:15px system-ui,sans-serif;color:#172e39;background:#edf3f3;--green:#006654;--line:#c8d8d9}
+*{box-sizing:border-box}body{margin:0}header{background:#102f39;color:white;padding:25px max(24px,calc((100% - 1250px)/2));}h1{font-size:25px;margin:0}header p{margin:5px 0 0;color:#c3dddc}
+main{max-width:1300px;margin:auto;padding:24px;display:grid;grid-template-columns:minmax(330px,1fr) minmax(0,1.12fr);gap:22px;align-items:start}
+.panel{background:white;border:1px solid var(--line);border-radius:14px;padding:20px}.bar,.actions,.switches{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.bar select{flex:1;min-width:130px}
+h2{font-size:17px;margin:19px 0 9px}label{display:block;font-weight:600}input,select,button{font:inherit;border:1px solid var(--line);border-radius:7px;padding:8px 10px;background:white;color:inherit}input,select{width:100%}label input:not([type=checkbox]){margin-top:4px}input[type=checkbox]{width:auto}button{cursor:pointer;font-weight:600}button:hover{border-color:var(--green)}button.primary{background:var(--green);color:white;border-color:var(--green)}button:disabled{opacity:.45;cursor:default}.remove{color:#942827}.fields{display:grid;grid-template-columns:1.5fr 1fr;gap:10px}.fields label:first-child,.fields label:last-child{grid-column:1/-1}.entry{width:100%;border-collapse:collapse;margin:4px 0 9px}.entry th,.entry td{text-align:left;padding:4px 3px}.entry tfoot{background:#edf6f4;font-weight:700}.entry td input{min-width:0}.switches{margin:12px 0}.switches label{font-size:13px}.actions{padding-top:13px;border-top:1px solid var(--line)}#status{min-height:1.4em;margin-bottom:0;color:#51646a;font-size:13px}#status.error{color:#942827}
+.preview{overflow:auto;padding:0;background:#dbe6e6}.preview-title{padding:11px 16px;margin:0;background:#fff;border-bottom:1px solid var(--line);font-weight:700}.document{font:12pt/1.43 "Times New Roman","Liberation Serif",serif;color:black;background:white;padding:19mm 25mm 23mm;overflow-wrap:anywhere}.preview .document{width:210mm;min-height:297mm;zoom:.72;margin:12px auto}
+.document h2{font:700 18pt "Times New Roman","Liberation Serif",serif;margin:0 0 8pt 42mm}.document .gst{font-size:13pt;font-weight:700;margin:0 0 7pt 42mm}.document h3{font-size:10pt;margin:0 0 31pt}.document p{margin:0 0 7pt}.document .intro{margin-top:30pt;margin-bottom:29pt}
+.report{border-collapse:collapse;text-align:left}.report th,.report td{padding:4pt 8pt 4pt 0;line-height:1.43;font-weight:400;vertical-align:top}.report th:nth-child(1){min-width:23mm}.report th:nth-child(2){min-width:36mm}.report tfoot td{padding-top:26pt}.report tr{break-inside:avoid}.report tfoot{display:table-row-group}#print-area{display:none}
+@media(max-width:930px){main{grid-template-columns:1fr}.preview .document{zoom:.66}}
+@media(max-width:580px){main{padding:12px}.panel:not(.preview){padding:12px}.preview .document{zoom:.5}}
+@page{size:A4;margin:19mm 25mm 23mm}
+@media print{body{background:white}header,main{display:none}#print-area{display:block}.document{padding:0}.document+.document{break-before:page}.report thead{display:table-header-group}}
+</style>
+</head>
+<body>
+<header><h1>GST Clarification Generator</h1><p>GSTR-3B and GSTR-7 reconciliation letters</p></header>
+<main>
+<section class="panel" aria-label="Client details">
+<div class="bar"><select id="clients" aria-label="Select client"></select><button id="add">New client</button><button id="delete" class="remove">Delete</button></div>
+<h2>Client details</h2>
+<div class="fields">
+<label>Firm name<input id="name" maxlength="120" placeholder="M/S EXAMPLE CONTRACTORS"></label>
+<label>GSTIN<input id="gst" maxlength="15" placeholder="15 characters" spellcheck="false"></label>
+<label>Financial year<input id="year" list="years" maxlength="7" placeholder="2022-23"></label>
+<datalist id="years"></datalist>
+<label>Payment source<input id="source" maxlength="120" placeholder="Govt. dept."></label>
+</div>
+<h2>Reconciliation entries</h2>
+<table class="entry"><thead><tr><th>Month</th><th>GSTR-7 payment (₹)</th><th>Taxable (₹)</th><th></th></tr></thead><tbody id="rows"></tbody><tfoot><tr><th>Total</th><td id="gross">0</td><td id="taxable">0</td><td></td></tr></tfoot></table>
+<button id="add-row">Add payment row</button>
+<div class="switches">
+<label><input id="discharged" type="checkbox"> Confirm tax liabilities discharged through GSTR-3B</label>
+<label><input id="returnCopy" type="checkbox"> Include “(COPY ENCLOSED).” for GSTR-3B</label>
+<label><input id="form26" type="checkbox"> Include 26AS enclosure statement</label>
+</div>
+<div class="actions"><button id="print-one" class="primary">Save client PDF</button><button id="print-all">Save all clients as one PDF</button></div>
+<p id="status" role="status"></p>
+</section>
+<section class="panel preview" aria-label="Document preview"><p class="preview-title">A4 preview</p><div id="preview"></div></section>
+</main>
+<div id="print-area"></div>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const storageKey = 'gst-clarification-generator-v1';
+const months = ['April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March'];
+const createClient = () => ({
+  name: '', gst: '', year: '', source: 'Govt. dept.',
+  discharged: false, returnCopy: false, form26: false, rows: months.map(month => ['', '', month])
+});
+let clients = [createClient()];
+let index = 0;
+let storageAvailable = true;
+try {
+  const saved = JSON.parse(localStorage.getItem(storageKey));
+  if (saved?.clients?.length) {
+    clients = saved.clients;
+    for (const client of clients) {
+      if (client.rows.some(row => row.length < 3)) {
+        client.rows = client.rows.filter(([gross, tax]) => gross.trim() || tax.trim())
+          .map(([gross, tax, month]) => [gross, tax, month || client.month || '']);
+        for (const month of months) {
+          if (!client.rows.some(row => row[2] === month)) client.rows.push(['', '', month]);
+        }
+      }
+      delete client.month;
+    }
+    index = Math.min(saved.index || 0, clients.length - 1);
+  }
+} catch {
+  storageAvailable = false;
+}
+const active = () => clients[index];
+const fields = ['name', 'gst', 'year', 'source'];
+const today = new Date();
+const currentFY = today.getFullYear() - (today.getMonth() < 3 ? 1 : 0);
+for (let start = currentFY + 5; start >= 1900; start--) {
+  const fy = start + '-' + String(start + 1).slice(-2);
+  byId('years').append(new Option(fy, fy));
+}
+function monthLabel(month, year) {
+  if (!months.includes(month)) return 'Unspecified';
+  const start = Number(year.slice(0, 4));
+  return start ? month + ' ' + (start + (months.indexOf(month) >= 9 ? 1 : 0)) : month;
+}
+const options = ['discharged', 'returnCopy', 'form26'];
+const format = new Intl.NumberFormat('en-IN');
+function status(message, error = false) {
+  byId('status').textContent = message;
+  byId('status').classList.toggle('error', error);
+}
+function save() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({clients, index}));
+    storageAvailable = true;
+  } catch {
+    storageAvailable = false;
+  }
+  status(storageAvailable ? 'Client records are saved in this browser.' : 'Browser storage is unavailable. Keep this tab open until you save the PDFs.', !storageAvailable);
+}
+function element(tag, value, className) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+function amount(value) {
+  const raw = value.trim();
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/.test(raw)) return null;
+  const [whole, fraction = ''] = raw.replaceAll(',', '').split('.');
+  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+}
+function money(paise, grouped = false) {
+  const whole = paise / 100n;
+  const fraction = paise % 100n;
+  return (grouped ? format.format(whole) : String(whole)) +
+    (fraction ? '.' + String(fraction).padStart(2, '0') : '');
+}
+function totals(client) {
+  return client.rows.reduce(([gross, taxable], [payment, tax]) =>
+    [gross + (amount(payment) ?? 0n), taxable + (amount(tax) ?? 0n)], [0n, 0n]);
+}
+function tableLine(table, values, tag = 'td') {
+  const row = table.insertRow();
+  for (const value of values) row.append(element(tag, value));
+  return row;
+}
+function documentFor(client) {
+  const [gross, taxable] = totals(client);
+  const year = client.year.trim() || 'YYYY-YY';
+  const article = element('article', undefined, 'document');
+  article.append(element('h2', client.name.trim() || 'Firm name'));
+  article.append(element('p', 'GSTNO.' + (client.gst.trim().toUpperCase() || 'GSTIN'), 'gst'));
+  article.append(element('h3', 'CLARIFICATION REGARDING THE VARIATION BETWEEN GSTR-3B AND GSTR-7 FOR FY ' + year));
+  article.append(element('p', 'It is respectfully submitted that during the financial year ' + year +
+    ', we received gross payments of Rs. ' + money(gross, true) + '. The corresponding taxable turnover amounted to Rs. ' +
+    money(taxable, true) + '.'));
+  const statements = [];
+  if (client.discharged) {
+    const period = /^\d{4}-\d{2}$/.test(year)
+      ? 'April ' + year.slice(0, 4) + ' to March ' + (Number(year.slice(0, 4)) + 1)
+      : 'the financial year';
+    statements.push('All tax liabilities for ' + period + ' were discharged through GSTR-3B.');
+  }
+  if (client.returnCopy) statements.push('(COPY ENCLOSED).');
+  if (client.form26) statements.push('We are also enclosing 26AS for F.Y ' + year + '.');
+  if (statements.length) article.append(element('p', statements.join(' ')));
+  const source = client.source.trim();
+  const payer = !source || source === 'Govt. dept.' ? 'the government department' : source;
+  article.append(element('p', 'The reconciliation of payments received from ' + payer + ' is set out below.', 'intro'));
+  const table = element('table', undefined, 'report');
+  const heading = tableLine(table.createTHead(), ['Month', 'payment as', 'Taxable'], 'th');
+  heading.cells[1].append(element('br'), 'per GSTR7');
+  const body = table.createTBody();
+  client.rows.forEach(([payment, tax, month]) => {
+    if (payment.trim() || tax.trim()) {
+      const values = [payment, tax].map(value => amount(value) === null ? '—' : money(amount(value)));
+      tableLine(body, [monthLabel(month, year), ...values]);
+    }
+  });
+  tableLine(table.createTFoot(), ['TOTAL  =', money(gross), money(taxable)]);
+  article.append(table);
+  return article;
+}
+function refreshPreview() {
+  const [gross, taxable] = totals(active());
+  byId('gross').textContent = money(gross, true);
+  byId('taxable').textContent = money(taxable, true);
+  byId('preview').replaceChildren(documentFor(active()));
+}
+function refreshClients() {
+  byId('clients').replaceChildren(...clients.map((client, i) =>
+    new Option(client.name.trim() ? [client.name.trim(), client.year.trim()].filter(Boolean).join(' / ') : 'Untitled client ' + (i + 1), i)));
+  byId('clients').value = index;
+}
+function render() {
+  refreshClients();
+  for (const field of fields) byId(field).value = active()[field] ?? '';
+  for (const field of options) byId(field).checked = active()[field];
+  const rows = byId('rows');
+  rows.replaceChildren();
+  active().rows.forEach((values, i) => {
+    const row = tableLine(rows, ['', '', '', '']);
+    const select = element('select');
+    select.setAttribute('aria-label', 'Month for row ' + (i + 1));
+    select.append(new Option('Select month', ''));
+    for (const month of months) select.append(new Option(month, month));
+    select.value = values[2];
+    select.onchange = () => { values[2] = select.value; save(); refreshPreview(); };
+    row.cells[0].append(select);
+    values.slice(0, 2).forEach((value, column) => {
+      const input = element('input');
+      input.inputMode = 'decimal';
+      input.maxLength = 22;
+      input.value = value;
+      input.setAttribute('aria-label', (column ? 'Taxable amount' : 'GSTR-7 payment') + ' for row ' + (i + 1));
+      input.oninput = () => { values[column] = input.value; save(); refreshPreview(); };
+      row.cells[column + 1].append(input);
+    });
+    const remove = element('button', '×', 'remove');
+    remove.setAttribute('aria-label', 'Remove payment row ' + (i + 1));
+    remove.disabled = active().rows.length === 1;
+    remove.onclick = () => { active().rows.splice(i, 1); render(); save(); };
+    row.cells[3].append(remove);
+  });
+  refreshPreview();
+}
+for (const field of fields) byId(field).oninput = event => {
+  active()[field] = event.target.value;
+  refreshClients();
+  refreshPreview();
+  save();
+};
+for (const field of options) byId(field).onchange = event => {
+  active()[field] = event.target.checked;
+  refreshPreview();
+  save();
+};
+byId('clients').onchange = event => { index = Number(event.target.value); render(); save(); };
+byId('add').onclick = () => {
+  index = clients.push(createClient()) - 1;
+  render();
+  save();
+  byId('name').focus();
+};
+byId('delete').onclick = () => {
+  if (!confirm('Delete this client record and its payment entries from this browser?')) return;
+  clients.splice(index, 1);
+  if (!clients.length) clients.push(createClient());
+  index = Math.min(index, clients.length - 1);
+  render();
+  save();
+};
+byId('add-row').onclick = () => {
+  active().rows.push(['', '', '']);
+  render();
+  save();
+  byId('rows').lastElementChild.querySelector('input').focus();
+};
+function validation(client) {
+  if (!client.name.trim()) return 'Enter the firm name.';
+  if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(client.gst.trim().toUpperCase())) return 'Enter a GSTIN in the standard 15-character format.';
+  const year = /^(\d{4})-(\d{2})$/.exec(client.year.trim());
+  if (!year || String(Number(year[1]) + 1).slice(-2) !== year[2]) return 'Enter a consecutive financial year such as 2022-23.';
+  for (const [i, row] of client.rows.entries()) {
+    if (row.slice(0, 2).every(value => !value.trim())) continue;
+    if (!months.includes(row[2])) return 'Select a month for row ' + (i + 1) + '.';
+    if (row.slice(0, 2).some(value => amount(value) === null)) return 'Enter both amounts in row ' + (i + 1) + ' using up to two decimal places.';
+  }
+  if (!client.rows.some(row => row.slice(0, 2).some(value => value.trim()))) return 'Enter at least one payment row.';
+  return '';
+}
+function printClients(selection, title) {
+  for (const [i, client] of selection.entries()) {
+    const error = validation(client);
+    if (error) {
+      status((selection.length > 1 ? (client.name.trim() || 'Client ' + (i + 1)) + ' — ' : '') + error, true);
+      return;
+    }
+  }
+  const titleBeforePrint = document.title;
+  document.title = title.replace(/[\\/:*?"<>|]/g, '-');
+  byId('print-area').replaceChildren(...selection.map(documentFor));
+  status('Select Save as PDF in the print dialog. Turn off browser headers and footers.');
+  window.addEventListener('afterprint', () => {
+    document.title = titleBeforePrint;
+    byId('print-area').replaceChildren();
+  }, {once: true});
+  window.print();
+}
+byId('print-one').onclick = () => printClients([active()], active().name.trim() + ' - GST Clarification - ' + active().year.trim());
+byId('print-all').onclick = () => printClients(clients, 'GST Clarifications - All Clients');
+render();
+save();
+</script>
+</body>
+</html>
