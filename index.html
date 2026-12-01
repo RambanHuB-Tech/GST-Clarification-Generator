@@ -19,6 +19,7 @@ h2{font-size:17px;margin:19px 0 9px}label{display:block;font-weight:600}input,se
 .report tfoot td{font-weight:bold;border-top:1.5pt solid #354149;background:#f3f5f6}
 .report .empty{text-align:center;color:#536069}
 .report tr{break-inside:avoid}.report tfoot{display:table-row-group}
+.report.itc-summary{margin-top:14pt;break-inside:avoid}.itc-summary th:first-child,.itc-summary td:first-child{width:65%}
 #print-area{display:none}
 @media(max-width:930px){main{grid-template-columns:1fr}.preview .document{zoom:.66}}
 @media(max-width:580px){main{padding:12px}.panel:not(.preview){padding:12px}.preview .document{zoom:.5}}
@@ -37,6 +38,7 @@ h2{font-size:17px;margin:19px 0 9px}label{display:block;font-weight:600}input,se
 <label>GSTIN<input id="gst" maxlength="15" placeholder="15 characters" spellcheck="false"></label>
 <label>Financial year<input id="year" list="years" maxlength="7" placeholder="2022-23"></label>
 <datalist id="years"></datalist>
+<label>ITC mismatch amount (₹, optional)<input id="itcMismatch" inputmode="decimal" maxlength="22" placeholder="e.g. 12,500.50"></label>
 <label>Payment source<input id="source" maxlength="120" placeholder="Govt. dept."></label>
 </div>
 <h2>Reconciliation entries</h2>
@@ -102,7 +104,7 @@ const byId = id => document.getElementById(id);
 const storageKey = 'gst-clarification-generator-v1';
 const months = ['April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March'];
 const createClient = () => ({
-  name: '', gst: '', year: '', source: 'Govt. dept.',
+  name: '', gst: '', year: '', itcMismatch: '', source: 'Govt. dept.',
   discharged: false, returnCopy: false, form26: false, rows: months.map(month => ['', '', month])
 });
 let clients = [createClient()];
@@ -128,7 +130,7 @@ try {
   storageAvailable = false;
 }
 const active = () => clients[index];
-const fields = ['name', 'gst', 'year', 'source'];
+const fields = ['name', 'gst', 'year', 'source', 'itcMismatch'];
 const today = new Date();
 const currentFY = today.getFullYear() - (today.getMonth() < 3 ? 1 : 0);
 for (let start = currentFY + 5; start >= 1900; start--) {
@@ -222,6 +224,13 @@ function documentFor(client) {
   }
   tableLine(table.createTFoot(), ['Total', money(gross, true), money(taxable, true)]);
   article.append(table);
+  const mismatch = amount(client.itcMismatch ?? '');
+  if (mismatch !== null) {
+    const summary = element('table', undefined, 'report itc-summary');
+    tableLine(summary.createTHead(), ['Input tax credit (ITC)', 'Amount (₹)'], 'th');
+    tableLine(summary.createTBody(), ['ITC mismatch', money(mismatch, true)]);
+    article.append(summary);
+  }
   return article;
 }
 function refreshPreview() {
@@ -300,6 +309,9 @@ byId('add-row').onclick = () => {
   byId('rows').lastElementChild.querySelector('input').focus();
 };
 function validation(client) {
+  if (client.itcMismatch?.trim() && amount(client.itcMismatch) === null) {
+    return 'Enter the ITC mismatch amount using up to two decimal places.';
+  }
   if (!client.name.trim()) return 'Enter the firm name.';
   if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(client.gst.trim().toUpperCase())) return 'Enter a GSTIN in the standard 15-character format.';
   const year = /^(\d{4})-(\d{2})$/.exec(client.year.trim());
@@ -376,7 +388,7 @@ async function buildPdf(letters) {
     y -= node.tagName === 'H3' ? 16 : 7;
   }
   async function tableRow(row, emphasized) {
-    const widths = [120, 190, 161];
+    const widths = row.cells.length === 2 ? [306, 165] : [120, 190, 161];
     const font = emphasized ? bold : regular;
     let x = margin;
     for (const [i, cell] of Array.from(row.cells).entries()) {
@@ -396,10 +408,11 @@ async function buildPdf(letters) {
         await paragraph(node);
         continue;
       }
+      if (node.classList.contains('itc-summary')) y -= 14;
       if (y < 100) nextPage();
       const header = node.tHead.rows[0];
       await tableRow(header, true);
-      for (const row of [...node.tBodies[0].rows, ...node.tFoot.rows]) {
+      for (const row of [...node.tBodies[0].rows, ...(node.tFoot?.rows ?? [])]) {
         if (y < 76) { nextPage(); await tableRow(header, true); }
         await tableRow(row, row.parentElement === node.tFoot);
       }
