@@ -38,6 +38,7 @@ h2{font-size:17px;margin:19px 0 9px}label{display:block;font-weight:600}input,se
 <label>GSTIN<input id="gst" maxlength="15" placeholder="15 characters" spellcheck="false"></label>
 <label>Financial year<input id="year" list="years" maxlength="7" placeholder="2022-23"></label>
 <datalist id="years"></datalist>
+<label>Available ITC (₹, optional)<input id="availableItc" inputmode="decimal" maxlength="22" placeholder="e.g. 25,000.00"></label>
 <label>ITC mismatch amount (₹, optional)<input id="itcMismatch" inputmode="decimal" maxlength="22" placeholder="e.g. 12,500.50"></label>
 <label>Payment source<input id="source" maxlength="120" placeholder="Govt. dept."></label>
 </div>
@@ -104,7 +105,7 @@ const byId = id => document.getElementById(id);
 const storageKey = 'gst-clarification-generator-v1';
 const months = ['April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March'];
 const createClient = () => ({
-  name: '', gst: '', year: '', itcMismatch: '', source: 'Govt. dept.',
+  name: '', gst: '', year: '', itcMismatch: '', availableItc: '', source: 'Govt. dept.',
   discharged: false, returnCopy: false, form26: false, rows: months.map(month => ['', '', month])
 });
 let clients = [createClient()];
@@ -137,7 +138,7 @@ try {
   storageAvailable = false;
 }
 const active = () => clients[index];
-const fields = ['name', 'gst', 'year', 'source', 'itcMismatch'];
+const fields = ['name', 'gst', 'year', 'source', 'itcMismatch', 'availableItc'];
 const today = new Date();
 const currentFY = today.getFullYear() - (today.getMonth() < 3 ? 1 : 0);
 for (let start = currentFY + 5; start >= 1900; start--) {
@@ -240,11 +241,14 @@ function documentFor(client) {
   }
   tableLine(table.createTFoot(), ['Total', money(gross, true), ...paymentTotals(client).map(value => money(value, true))]);
   article.append(table);
+  const available = amount(client.availableItc ?? '');
   const mismatch = amount(client.itcMismatch ?? '');
-  if (mismatch !== null) {
+  if (available !== null || mismatch !== null) {
     const summary = element('table', undefined, 'report summary-table');
     tableLine(summary.createTHead(), ['Input tax credit (ITC)', 'Amount (₹)'], 'th');
-    tableLine(summary.createTBody(), ['ITC mismatch', money(mismatch, true)]);
+    const body = summary.createTBody();
+    if (available !== null) tableLine(body, ['Available ITC', money(available, true)]);
+    if (mismatch !== null) tableLine(body, ['ITC mismatch', money(mismatch, true)]);
     article.append(summary);
   }
   return article;
@@ -328,6 +332,9 @@ byId('add-row').onclick = () => {
   byId('rows').lastElementChild.querySelector('input').focus();
 };
 function validation(client) {
+  if (client.availableItc?.trim() && amount(client.availableItc) === null) {
+    return 'Enter the available ITC amount using up to two decimal places.';
+  }
   if (client.itcMismatch?.trim() && amount(client.itcMismatch) === null) {
     return 'Enter the ITC mismatch amount using up to two decimal places.';
   }
